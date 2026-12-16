@@ -5,6 +5,8 @@ All notable changes to Graphite are listed here. Versions before 0.5.0 predate t
 
 ## [Unreleased]
 
+## [0.21.0] - 2026-12-16
+
 ### Added
 - **Reconnect a dropped connection in place.** When the server closes a connection (idle timeout, restart, network), its
   tab says so right away and offers **Reconnect**: same tabs, database / schema and commit mode. A query run while
@@ -380,7 +382,8 @@ First packaged release for Linux (AppImage and `.deb`): saved connections for SQ
 SQL editor with autocomplete, editable grid, manual transactions, schema/database picker, ER diagram, backup and
 restore, data export, history and saved queries.
 
-[Unreleased]: https://github.com/julioczn/graphite/compare/v0.20.0...HEAD
+[Unreleased]: https://github.com/julioczn/graphite/compare/v0.21.0...HEAD
+[0.21.0]: https://github.com/julioczn/graphite/compare/v0.20.0...v0.21.0
 [0.20.0]: https://github.com/julioczn/graphite/compare/v0.19.1...v0.20.0
 [0.19.1]: https://github.com/julioczn/graphite/compare/v0.19.0...v0.19.1
 [0.19.0]: https://github.com/julioczn/graphite/compare/v0.18.0...v0.19.0
