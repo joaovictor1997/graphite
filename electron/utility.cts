@@ -8,6 +8,7 @@ import { ensureDemo } from "./lib/demo.cts";
 import { splitStatements, commandOf } from "./lib/sql.cts";
 import type { ErFromModel, ErFromRelation } from "./lib/sql.cts";
 import { Session } from "./lib/session.cts";
+import type { TxState } from "./lib/session.cts";
 import { startJob, cancelJob } from "./lib/jobs.cts";
 import type { Job } from "./lib/jobs.cts";
 import { backup } from "./lib/dump.cts";
@@ -82,7 +83,8 @@ interface DesignForeignKey {
 type StatementResult =
   | { kind: "rows"; sql: string; command: string; fields: string[]; rows: unknown[]; rowCount: number; truncated: boolean; durationMs: number; edit: unknown }
   | { kind: "affected"; sql: string; command: string; affected: number; durationMs: number }
-  | { kind: "error"; sql: string; message: string; durationMs: number };
+  // lost: the connection dropped while it ran, so it may or may not have taken effect.
+  | { kind: "error"; sql: string; message: string; durationMs: number; lost: boolean };
 
 // Driver per engine family; engine-specific quirks live inside each driver
 // (driver.engine), capabilities come from shared/engines.mts (driver.caps).
@@ -138,9 +140,16 @@ function makeDriver(config: DriverConfig): Driver {
   return d;
 }
 
-function session(sId: string): UtilSession {
+// A session whatever its state; session() is the one for work that needs the server.
+function anySession(sId: string): UtilSession {
   const s = sessions.get(sId);
   if (!s) throw new Error(t("Conexão não está aberta"));
+  return s;
+}
+
+function session(sId: string): UtilSession {
+  const s = anySession(sId);
+  if (s.lost) throw Object.assign(new Error(t("A conexão com o banco caiu. Reconecte para continuar.")), { code: "CONNECTION_LOST" });
   return s;
 }
 
@@ -197,10 +206,42 @@ async function adminDriver(sId: string): Promise<Driver> {
   s.admin = (async () => {
     const d = makeDriver(s.driver.sourceConfig || s.driver.config);
     await d.connect();
+    d.onLost = () => (s.admin = null); // the next use opens another
     return d;
   })();
   s.admin.catch(() => (s.admin = null));
   return s.admin;
+}
+
+// Close a driver for good. A dead network or a query still running would hold
+// disconnect() for minutes: after a moment the connection is cut instead.
+async function release(d: Driver): Promise<void> {
+  d.onLost = undefined;
+  let timer: NodeJS.Timeout | undefined;
+  const late = new Promise<void>((resolve) => {
+    timer = setTimeout(() => (d.abort?.(), resolve()), 3000);
+  });
+  await Promise.race([d.disconnect().catch(() => {}), late]);
+  clearTimeout(timer);
+}
+
+async function closeAdmin(s: UtilSession): Promise<void> {
+  const admin = s.admin;
+  s.admin = null;
+  if (admin) await admin.then(release).catch(() => {});
+}
+
+// What the window shows about an open connection.
+async function describe(sId: string, d: Driver): Promise<Record<string, unknown>> {
+  return {
+    sId,
+    version: await d.version(),
+    database: await d.database(),
+    schema: await d.currentSchema(),
+    dialect: d.dialect,
+    engine: d.engine,
+    caps: d.caps,
+  };
 }
 
 // The editor connection's id on the server, so the monitor can point at it.
@@ -344,7 +385,7 @@ const handlers: Record<string, Handler> = {
     }
   },
 
-  "conn/open": async ({ config, autoCommit = true }) => {
+  "conn/open": async ({ config, autoCommit = true }, { port }) => {
     const d = makeDriver(config);
     await d.connect();
     const s = new Session(d);
@@ -357,23 +398,46 @@ const handlers: Record<string, Handler> = {
     }
     const sId = String(nextSession++);
     sessions.set(sId, s);
-    return {
-      sId,
-      version: await d.version(),
-      database: await d.database(),
-      schema: await d.currentSchema(),
-      dialect: d.dialect,
-      engine: d.engine,
-      caps: d.caps,
-      tx: s.tx,
-    };
+    s.onLost = (dropped) => port.postMessage({ event: "lost", lost: { sId, tx: s.tx, dropped } });
+    return { ...(await describe(sId, d)), tx: s.tx };
   },
 
+  // Closing rolls back whatever is open.
   "conn/close": async ({ sId }) => {
     const s = sessions.get(sId);
     sessions.delete(sId);
-    if (s?.admin) await s.admin.then((d) => d.disconnect()).catch(() => {});
-    await s?.driver.disconnect();
+    if (!s) return;
+    const closing = Promise.all([closeAdmin(s), release(s.driver)]);
+    if (!s.lost) await closing; // a dropped connection has nothing worth waiting for
+  },
+
+  // Asks the server whether the connection is still there (Session.check).
+  "conn/check": async ({ sId }): Promise<TxState> => {
+    const s = anySession(sId);
+    await s.check();
+    return s.tx;
+  },
+
+  // A new connection under the same session, so its tabs go on. An open
+  // transaction is rolled back: the window asks first.
+  "conn/reconnect": async ({ sId, schema }) => {
+    const s = anySession(sId);
+    const d = makeDriver(s.driver.sourceConfig || s.driver.config);
+    await d.connect();
+    try {
+      // The database / schema in use, if it still exists.
+      if (schema && d.useSchema && d.dialect !== "sqlite" && schema !== (await d.currentSchema())) await d.useSchema(schema).catch(() => {});
+      const info = await describe(sId, d);
+      if (sessions.get(sId) !== s) throw new Error(t("Conexão não está aberta")); // closed meanwhile
+      const old = await s.replaceDriver(d);
+      // In the background: the old connection may take a while to let go.
+      release(old);
+      closeAdmin(s);
+      return { ...info, tx: s.tx };
+    } catch (e) {
+      await release(d);
+      throw e;
+    }
   },
 
   "conn/listTables": ({ sId, schema }) => driver(sId).listTables(schema),
@@ -502,7 +566,7 @@ const handlers: Record<string, Handler> = {
   },
 
   // Transaction control.
-  "tx/state": ({ sId }) => session(sId).tx,
+  "tx/state": ({ sId }) => anySession(sId).tx,
   "tx/setAutoCommit": ({ sId, on }) => {
     const s = session(sId);
     return s.lock(async () => (await s.setAutoCommit(!!on), s.tx));
@@ -567,6 +631,7 @@ const handlers: Record<string, Handler> = {
             sql: st.text,
             message: e.message,
             durationMs: Math.round(performance.now() - t0),
+            lost: s.lost,
           });
           break;
         }

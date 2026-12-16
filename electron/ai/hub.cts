@@ -510,7 +510,9 @@ class AiHub extends EventEmitter {
     const cached = this.sessions.get(conn.id)
     if (cached) {
       cached.lastUsed = Date.now()
-      return cached
+      const state = await this.util.call('tx/state', { sId: cached.sId }).catch(() => ({ lost: true }))
+      if (!state.lost) return cached
+      this.closeSession(conn.id) // the server dropped it: open another below
     }
     if (this.opening.has(conn.id)) return this.opening.get(conn.id)!
     const p = (async () => {

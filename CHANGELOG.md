@@ -5,6 +5,20 @@ All notable changes to Graphite are listed here. Versions before 0.5.0 predate t
 
 ## [Unreleased]
 
+### Added
+- **Reconnect a dropped connection in place.** When the server closes a connection (idle timeout, restart, network), its
+  tab says so right away and offers **Reconnect**: same tabs, database / schema and commit mode. A query run while
+  disconnected offers **Reconnect and run**. The connection tab's right-click menu can also reconnect at any time, which
+  gets out of a query that stopped answering.
+- **Optional colors in the SQL editor**, from the editor's "…" menu. Off by default.
+
+### Fixed
+- **A connection that dropped with a transaction open couldn't be closed.** Graphite kept asking to commit or roll back,
+  and both failed ("Can't add new command when connection is in closed state"). The server has already rolled it back by
+  then, so the app now says what was lost and lets the tab close.
+- **Quotes didn't close themselves on keyboards that type them with a dead key** (US International, for example).
+- The administration tab and AI agents open a new connection when theirs was dropped, instead of failing until restart.
+
 ## [0.20.0] - 2026-12-10
 
 ### Added

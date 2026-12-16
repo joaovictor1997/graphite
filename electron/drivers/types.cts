@@ -126,6 +126,14 @@ export interface Driver {
 
   connect(): Promise<void>
   disconnect(): Promise<void>
+  /**
+   * Set by whoever holds the driver: called when the server's connection is
+   * gone (idle timeout, restart, network). Engines over HTTP, or whose client
+   * reconnects on its own (MongoDB, Cassandra), never call it.
+   */
+  onLost?: () => void
+  /** Cuts the connection without waiting for the server, failing what is pending. */
+  abort?(): void
   version(): Promise<string>
   database(): Promise<string | null | undefined>
   currentSchema(): Promise<string | null | undefined>

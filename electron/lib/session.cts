@@ -26,6 +26,16 @@ export interface TxState {
   autoCommit: boolean
   open: boolean
   statements: number
+  /** The server dropped the connection; nothing runs until it is reopened (conn/reconnect). */
+  lost: boolean
+}
+
+/** What a dropped connection took with it. */
+export interface LostTx {
+  open: boolean
+  statements: number
+  /** It dropped while a COMMIT was on its way: nobody knows whether it was recorded. */
+  committing: boolean
 }
 
 /** A table of a result whose whole primary key is in the result. */
@@ -57,6 +67,9 @@ const txSql = (d: Driver): TxSql => ({ ...DEFAULT_TX, ...((d.txSql as Partial<Tx
 const MYSQL_IMPLICIT_COMMIT = new Set(['CREATE', 'DROP', 'ALTER', 'RENAME', 'TRUNCATE', 'GRANT', 'REVOKE', 'LOCK', 'UNLOCK'])
 const DDL = new Set(['CREATE', 'DROP', 'ALTER', 'RENAME', 'TRUNCATE'])
 
+// Clients fail the statement a moment before they report the closed connection.
+const settled = () => new Promise<void>((resolve) => setImmediate(resolve))
+
 export class Session {
   declare driver: Driver
   declare autoCommit: boolean
@@ -64,6 +77,10 @@ export class Session {
   declare txStatements: number
   declare pkCache: Map<string, string[]>
   declare queue: Promise<unknown>
+  declare pending: number
+  declare committing: boolean
+  declare lost: boolean
+  declare onLost: ((tx: LostTx) => void) | null
 
   constructor(driver: Driver) {
     this.driver = driver
@@ -72,16 +89,64 @@ export class Session {
     this.txStatements = 0 // statements that changed something (row-returning ones are not counted)
     this.pkCache = new Map()
     this.queue = Promise.resolve()
+    this.pending = 0 // work queued or running, see lock()
+    this.committing = false
+    this.lost = false
+    this.onLost = null
+    this.watch()
   }
 
   get tx(): TxState {
-    return { autoCommit: this.autoCommit, open: this.inTx, statements: this.txStatements }
+    return { autoCommit: this.autoCommit, open: this.inTx, statements: this.txStatements, lost: this.lost }
+  }
+
+  // The server rolls back when a connection drops, so there is no transaction
+  // left to commit or roll back: forget it, or the app would keep asking.
+  private watch(): void {
+    const d = this.driver
+    d.onLost = () => {
+      if (this.driver !== d || this.lost) return
+      const tx = { open: this.inTx, statements: this.txStatements, committing: this.committing }
+      this.lost = true
+      this.resetTx()
+      this.onLost?.(tx)
+    }
+  }
+
+  // Is the connection still there? A network that went away (VPN, sleep) closes
+  // nothing on this side: only a question without an answer tells.
+  async check(timeoutMs = 5000): Promise<void> {
+    if (this.lost || this.pending) return // busy: a long query is not a dead connection
+    const d = this.driver
+    const from = ({ oracle: ' from dual', firebird: ' from rdb$database' } as Record<string, string>)[d.dialect] || ''
+    let timer: NodeJS.Timeout | undefined
+    const silent = new Promise<boolean>((resolve) => (timer = setTimeout(resolve, timeoutMs, true)))
+    const answer = this.lock(() => d.execute(`select 1${from}`)).then(() => false, () => false) // an error is an answer too
+    if (await Promise.race([answer, silent])) d.onLost?.()
+    clearTimeout(timer)
+    await settled()
+  }
+
+  // Go on with a new connection: same commit mode, no transaction. Returns the
+  // old driver, for the caller to close.
+  async replaceDriver(driver: Driver): Promise<Driver> {
+    if (!this.autoCommit && driver.dialect === 'mysql') await driver.execute('set autocommit = 0')
+    const old = this.driver
+    old.onLost = undefined
+    this.driver = driver
+    this.lost = false
+    this.resetTx()
+    this.pkCache.clear()
+    this.queue = Promise.resolve() // what is stuck on the old connection must not hold the new one
+    this.watch()
+    return old
   }
 
   // Serialise multi-step work (savepoints, apply) on the single connection.
   lock<T>(fn: () => T | Promise<T>): Promise<T> {
     const run = this.queue.then(fn, fn)
-    this.queue = run.catch(() => {})
+    this.pending++
+    this.queue = run.catch(() => {}).finally(() => this.pending--)
     return run
   }
 
@@ -125,12 +190,16 @@ export class Session {
 
     const exec = () => d.execute(text, [], { origins: true })
     let r: ExecResult
+    this.committing = cmd === 'COMMIT' || cmd === 'END'
     try {
       r = !control && this.inTx && d.caps!.savepoints ? await this.savepoint('graphite_stmt', exec) : await exec()
     } catch (e) {
       // MySQL rolls back the whole transaction on deadlock.
       if (d.dialect === 'mysql' && e.errno === 1213) this.resetTx()
+      await settled() // a drop is noticed right after the error
       throw e
+    } finally {
+      this.committing = false
     }
 
     if (DDL.has(cmd)) this.pkCache.clear()
@@ -165,7 +234,15 @@ export class Session {
   }
 
   async commit(): Promise<void> {
-    if (this.inTx || this.driver.dialect === 'mysql') await this.driver.execute(txSql(this.driver).commit)
+    this.committing = true
+    try {
+      if (this.inTx || this.driver.dialect === 'mysql') await this.driver.execute(txSql(this.driver).commit)
+    } catch (e) {
+      await settled()
+      throw e
+    } finally {
+      this.committing = false
+    }
     this.resetTx()
   }
 

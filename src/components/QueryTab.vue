@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { ref, computed, watch, nextTick, onMounted, type PropType } from 'vue'
 import { call } from '../lib/api'
-import { store, toast, refreshEntities, tableKey, caps, useSession, isFocused, setRowLimit, ROW_LIMITS, type QueryTab as QueryTabState, type TxState } from '../lib/store'
+import { store, toast, reconnect, refreshEntities, tableKey, caps, useSession, isFocused, setRowLimit, ROW_LIMITS, type QueryTab as QueryTabState, type TxState } from '../lib/store'
 import { t, i18n } from '../lib/i18n'
 import { exportRows } from '../lib/export'
 import Icon from './Icon.vue'
@@ -53,6 +53,8 @@ interface ErrorResult {
   sql: string
   message: string
   durationMs: number
+  lost?: boolean // the connection dropped while it ran
+  notRun?: boolean // it was already gone: nothing reached the database
   command?: undefined
   rowCount?: undefined
   affected?: undefined
@@ -155,6 +157,7 @@ function openMenu(e: MouseEvent) {
       { label: t('Histórico local…'), icon: 'clock', run: () => (historyOpen.value = true) },
       { sep: true },
       { label: editorPrefs.lint ? t('Desligar avisos no SQL') : t('Ligar avisos no SQL'), icon: 'alert', run: () => (editorPrefs.lint = !editorPrefs.lint) },
+      { label: editorPrefs.color ? t('Desligar cores no SQL') : t('Ligar cores no SQL'), icon: 'type', run: () => (editorPrefs.color = !editorPrefs.color) },
       { label: editorPrefs.vim ? t('Desligar modo Vim') : t('Ligar modo Vim'), icon: 'keyboard', run: () => (editorPrefs.vim = !editorPrefs.vim) },
     ],
   }
@@ -349,11 +352,15 @@ async function execute(sql: string) {
     }).then(() => store.historyVersion++)
     if (res.some((r) => r.kind !== 'error' && DDL.has(r.command))) refreshEntities(sess).catch(() => {})
   } catch (e) {
-    results.value = [{ kind: 'error', message: e.message, sql, durationMs: 0 }]
+    results.value = [{ kind: 'error', message: e.message, sql, durationMs: 0, notRun: sess.tx.lost }]
     current.value = 0
   } finally {
     running.value = false
   }
+}
+
+async function runAfterReconnect(sql: string) {
+  if (!sess.tx.lost || (await reconnect(sess))) await execute(sql)
 }
 
 const runAll = () => execute(editor.value!.textForRun())
@@ -512,10 +519,16 @@ function label(r: QueryResult, i: number) {
         <div v-else class="msg error">
           <Icon name="alert" :size="20" />
           <div class="err-body">
-            <div class="msg-title">{{ t('Erro na consulta') }}</div>
+            <div class="msg-title">{{ result.notRun ? t('Consulta não executada') : result.lost ? t('A conexão caiu durante a consulta') : t('Erro na consulta') }}</div>
             <pre class="err-text">{{ result.message }}</pre>
             <pre class="err-sql">{{ result.sql }}</pre>
-            <button class="btn sm fix-ai" :disabled="ai.chat.busy" :title="t('Pedir ao assistente de AI para explicar e corrigir')" @click="fixWithAi(result)">
+            <button v-if="result.notRun" class="btn primary sm fix-ai" :disabled="sess.reconnecting || running" @click="runAfterReconnect(result.sql)">
+              <Icon :name="sess.tx.lost ? 'refresh' : 'play'" :size="12" /> {{ sess.reconnecting ? t('Reconectando…') : sess.tx.lost ? t('Reconectar e executar') : t('Executar') }}
+            </button>
+            <button v-else-if="result.lost && sess.tx.lost" class="btn primary sm fix-ai" :disabled="sess.reconnecting" @click="reconnect(sess)">
+              <Icon name="refresh" :size="12" /> {{ sess.reconnecting ? t('Reconectando…') : t('Reconectar') }}
+            </button>
+            <button v-else-if="!result.lost" class="btn sm fix-ai" :disabled="ai.chat.busy" :title="t('Pedir ao assistente de AI para explicar e corrigir')" @click="fixWithAi(result)">
               <Icon name="sparkle" :size="12" /> {{ t('Corrigir com AI') }}
             </button>
           </div>
@@ -604,7 +617,7 @@ function label(r: QueryResult, i: number) {
 .hints { display: flex; gap: 18px; margin-top: 6px; color: var(--fg-3); flex-wrap: wrap; justify-content: center; }
 
 .msg { display: flex; gap: 14px; margin: 18px; padding: 16px 18px; border: 1px solid var(--line-2); border-radius: 8px; background: var(--surface-1); color: var(--fg-2); }
-.msg .icon { margin-top: 2px; color: var(--fg); }
+.msg > .icon { margin-top: 2px; color: var(--fg); }
 .msg-title { color: var(--fg); font-weight: 600; margin-bottom: 2px; }
 .msg.error { border-left: 3px solid var(--fg); }
 .err-body { min-width: 0; flex: 1; }

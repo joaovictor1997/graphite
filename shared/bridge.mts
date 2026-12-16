@@ -24,6 +24,13 @@ export interface JobInfo {
   [key: string]: any
 }
 
+/** A connection the server dropped: its session, the state it is in now and the transaction it took along. */
+export interface LostInfo {
+  sId: string
+  tx: { autoCommit: boolean; open: boolean; statements: number; lost: boolean }
+  dropped: { open: boolean; statements: number; committing: boolean }
+}
+
 /** Workspace ids are the local database's integer ids. */
 export type WorkspaceId = number
 
@@ -84,6 +91,7 @@ export interface GraphiteBridge {
   call<T = any>(name: string, args?: Record<string, any>): Promise<T>
   onEvent(fn: (event: string) => void): Unsubscribe
   onJob(fn: (job: JobInfo) => void): Unsubscribe
+  onLost(fn: (info: LostInfo) => void): Unsubscribe
   openFile(opts?: FileDialogOptions): Promise<any>
   choosePath(opts?: FileDialogOptions): Promise<any>
   showItem(file: string): Promise<any>

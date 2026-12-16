@@ -93,6 +93,7 @@ class RedisDriver implements Driver {
   declare dbIndex: number
   declare client: Redis | null
   declare lastError: Error | null
+  declare onLost?: () => void
 
   constructor(config: DriverConfig) {
     this.config = config
@@ -131,6 +132,7 @@ class RedisDriver implements Driver {
     // keep the real reason (bad certificate, wrong host name…) to show it.
     this.lastError = null
     this.client.on('error', (e) => { this.lastError = e })
+    this.client.on('end', () => this.onLost?.())
     try {
       await this.client.connect()
     } catch (e) {

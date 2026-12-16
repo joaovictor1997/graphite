@@ -25,8 +25,8 @@ async function act(fn: () => Promise<unknown>) {
 <template>
   <div class="txc">
     <div class="seg" :title="t('Modo de commit da conexão')">
-      <button :class="{ on: sess.tx.autoCommit }" :disabled="busy" @click="act(() => setAutoCommit(sess, true))">{{ t('Auto-commit') }}</button>
-      <button v-if="caps(sess).manualMode" :class="{ on: !sess.tx.autoCommit }" :disabled="busy" @click="act(() => setAutoCommit(sess, false))">{{ t('Manual') }}</button>
+      <button :class="{ on: sess.tx.autoCommit }" :disabled="busy || sess.tx.lost" @click="act(() => setAutoCommit(sess, true))">{{ t('Auto-commit') }}</button>
+      <button v-if="caps(sess).manualMode" :class="{ on: !sess.tx.autoCommit }" :disabled="busy || sess.tx.lost" @click="act(() => setAutoCommit(sess, false))">{{ t('Manual') }}</button>
     </div>
     <template v-if="sess.tx.open">
       <span class="open" :title="t('{n} alteração sem commit|{n} alterações sem commit', { n: sess.tx.statements })">

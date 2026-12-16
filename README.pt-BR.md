@@ -42,6 +42,8 @@
 - **Gerar SQL** de qualquer tabela: `SELECT`, `SELECT` com `JOIN`s seguindo as FKs, `INSERT`, `UPDATE`, `DELETE`.
 - **Auto-commit ou transação manual** por conexão, com commit/rollback (no PostgreSQL cada instrução roda num
   savepoint, então um erro não derruba a transação).
+- **Reconectar na própria aba**: quando o servidor derruba a conexão, as abas continuam abertas e um clique a traz de
+  volta, no mesmo banco e modo de commit.
 - **Diagrama ER** com layout automático, relações inferidas, busca, modo "só chaves" e exportação SVG/PNG.
 - **Backup e restore** em `.sql` / `.sql.gz` sem `pg_dump` nem `mysqldump`, em streaming, com progresso e cancelamento.
 - **Exportar** tabelas ou o resultado completo de uma consulta em Excel (`.xlsx`), CSV, JSON, JSON Lines ou `INSERT`s, sem limite
@@ -76,8 +78,8 @@
   SQLite e DuckDB).
 - **Ajudas no editor**: avisos enquanto você digita (`UPDATE`/`DELETE` sem `WHERE`, `= NULL`, tabela inexistente,
   `JOIN` sem `ON`), confirmação antes de rodar `UPDATE`/`DELETE` na tabela inteira, **renomear** com `F2` (todos os
-  usos do nome no script, sem mexer em strings e comentários), **modo Vim** e **histórico local** de cada aba de
-  consulta, com diff e restauração.
+  usos do nome no script, sem mexer em strings e comentários), **modo Vim**, cores opcionais no SQL e **histórico
+  local** de cada aba de consulta, com diff e restauração.
 - Histórico por conexão, consultas salvas, busca rápida (`⌘/Ctrl+P`), abas e a lista de todos os atalhos de teclado
   (`⌘/Ctrl+Shift+/` ou o botão de teclado).
 - **Português (Brasil), English e Español**: segue o idioma do sistema; troque quando quiser pelo ícone de globo.
