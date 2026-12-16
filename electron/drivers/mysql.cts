@@ -1,6 +1,7 @@
 import mysql from 'mysql2/promise'
 import type { Connection, FieldPacket, ResultSetHeader, RowDataPacket } from 'mysql2/promise'
 import type { Connection as CoreConnection } from 'mysql2'
+import type { Socket } from 'node:net'
 import type { PeerCertificate } from 'node:tls'
 import { normaliseRows, erFrom, type ErColumnRow, type ErForeignKey, type ErFromModel } from '../lib/sql.cts'
 import { tlsOptions, modeOf } from '../lib/tls.cts'
@@ -8,7 +9,7 @@ import type { Driver, DriverConfig, ExecOptions, ExecResult, StreamOptions, Rows
 
 // The promise wrapper keeps the callback connection (and its socket) in
 // `.connection`; mysql2's promise typings don't declare it.
-type MysqlConnection = Connection & { connection: CoreConnection & { stream?: { getPeerCertificate?(): PeerCertificate } } }
+type MysqlConnection = Connection & { connection: CoreConnection & { stream?: Socket & { getPeerCertificate?(): PeerCertificate } } }
 type Flavor = 'mysql' | 'mariadb' | 'tidb' | 'starrocks'
 
 const SYSTEM_DBS = new Set(['information_schema', 'mysql', 'performance_schema', 'sys', 'metrics_schema', '_statistics_'])
@@ -24,6 +25,7 @@ class MysqlDriver implements Driver {
   declare conn: MysqlConnection | null
   declare serverVersion: string
   declare flavor: Flavor
+  declare onLost?: () => void
 
   constructor(config: DriverConfig) {
     this.config = config
@@ -60,6 +62,10 @@ class MysqlDriver implements Driver {
       supportBigNumbers: true,
       bigNumberStrings: true,
     }) as MysqlConnection
+    // An error on an idle connection only reaches listeners; the socket's
+    // 'close' is the one event every kind of drop ends in.
+    this.conn.connection.on('error', () => {})
+    this.conn.connection.stream?.once('close', () => this.onLost?.())
     // mysql2 skips the host name check when the host is an IP address (Node
     // then compares against "localhost"), so verify-full checks it here.
     if (c.ssl && modeOf(c) === 'verify-full') {
@@ -76,6 +82,11 @@ class MysqlDriver implements Driver {
   async disconnect(): Promise<void> {
     await this.conn?.end().catch(() => {})
     this.conn = null
+  }
+
+  // end() queues behind a running query, and waits forever on a dead network.
+  abort(): void {
+    this.conn?.connection.stream?.destroy()
   }
 
   async version(): Promise<string> {

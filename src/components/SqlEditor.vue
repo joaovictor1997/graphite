@@ -13,7 +13,7 @@ import { defaultKeymap, history, historyKeymap, indentWithTab } from '@codemirro
 import { sql, schemaCompletionSource, PostgreSQL, MySQL, SQLite, MSSQL, PLSQL } from '@codemirror/lang-sql'
 import type { SQLDialect } from '@codemirror/lang-sql'
 import { syntaxHighlighting, syntaxTree, HighlightStyle, bracketMatching, indentOnInput } from '@codemirror/language'
-import { autocompletion, completionKeymap, closeBrackets, closeBracketsKeymap, snippet, snippetCompletion } from '@codemirror/autocomplete'
+import { autocompletion, completionKeymap, closeBrackets, closeBracketsKeymap, insertBracket, snippet, snippetCompletion } from '@codemirror/autocomplete'
 import type { CompletionContext } from '@codemirror/autocomplete'
 import { searchKeymap, highlightSelectionMatches } from '@codemirror/search'
 import { tags } from '@lezer/highlight'
@@ -41,6 +41,7 @@ const langConf = new Compartment()
 const placeholderConf = new Compartment()
 const vimConf = new Compartment()
 const lintConf = new Compartment()
+const highlightConf = new Compartment()
 
 // Lint hints (lib/sqlTools.js): whole-table writes, = NULL, unknown tables…
 function lintExt(): Extension {
@@ -97,6 +98,44 @@ const highlight = HighlightStyle.define([
   { tag: [tags.name, tags.propertyName], color: '#cfcfcf' },
   { tag: tags.special(tags.name), color: '#bdbdbd', textDecoration: 'underline', textDecorationColor: '#4a4a4a' },
 ])
+
+// The same hierarchy with hues, for who turns it on (editorPrefs.color). Muted,
+// so it sits on the gray surfaces.
+const colorHighlight = HighlightStyle.define([
+  { tag: tags.keyword, color: '#82aaff', fontWeight: '600' },
+  { tag: [tags.operatorKeyword, tags.modifier], color: '#82aaff', fontWeight: '600' },
+  { tag: [tags.typeName, tags.standard(tags.name)], color: '#c3a6ef', fontStyle: 'italic' },
+  { tag: [tags.string, tags.special(tags.string)], color: '#a5c98b' },
+  { tag: [tags.number, tags.bool, tags.null], color: '#e6b27a' },
+  { tag: [tags.comment, tags.lineComment, tags.blockComment], color: '#6f7683', fontStyle: 'italic' },
+  { tag: [tags.operator, tags.punctuation, tags.bracket], color: '#9aa3b2' },
+  { tag: [tags.name, tags.propertyName], color: '#d9d9d9' },
+  { tag: tags.special(tags.name), color: '#7fc8c2' },
+])
+const highlightExt = () => syntaxHighlighting(editorPrefs.color ? colorHighlight : highlight)
+
+// closeBrackets() skips text that comes from a composition, and on layouts with
+// dead keys (US International…) that is how quotes are typed. Once it ends, put
+// the quote in again as if it had been typed. It may bring the next character
+// along ('%).
+const closeDeadKeyQuotes = EditorView.domEventHandlers({
+  compositionend(e, v) {
+    const text = e.data
+    if (!/^['"`].?$/su.test(text)) return
+    // After CodeMirror has read the change.
+    setTimeout(() => {
+      const { state } = v
+      const { head, empty } = state.selection.main
+      const from = head - text.length
+      if (state.readOnly || !empty || state.selection.ranges.length > 1 || from < 0 || state.sliceDoc(from, head) !== text) return
+      const without = state.update({ changes: { from, to: head }, userEvent: 'input.type' })
+      const closed = insertBracket(without.state, text[0])
+      if (!closed) return
+      const rest = closed.state.update({ ...closed.state.replaceSelection(text.slice(1)), userEvent: 'input.type' })
+      v.dispatch([without, closed, rest])
+    })
+  },
+})
 
 const theme = EditorView.theme({
   '&': { height: '100%', backgroundColor: 'var(--surface-2)', color: '#d9d9d9', fontSize: '13px' },
@@ -236,9 +275,10 @@ onMounted(() => {
         indentOnInput(),
         bracketMatching(),
         closeBrackets(),
+        closeDeadKeyQuotes,
         autocompletion({ activateOnTyping: true }),
         highlightSelectionMatches(),
-        syntaxHighlighting(highlight),
+        highlightConf.of(highlightExt()),
         langConf.of(language()),
         currentStatement,
         placeholderConf.of(placeholderText()),
@@ -265,6 +305,7 @@ watch(() => [props.schema, props.dialect, activeWorkspace()?.snippets], () => {
   view?.dispatch({ effects: [langConf.reconfigure(language()), lintConf.reconfigure(lintExt())] })
 })
 watch(() => editorPrefs.lint, () => view?.dispatch({ effects: lintConf.reconfigure(lintExt()) }))
+watch(() => editorPrefs.color, () => view?.dispatch({ effects: highlightConf.reconfigure(highlightExt()) }))
 watch(() => editorPrefs.vim, async () => {
   const ext = await vimExt()
   view?.dispatch({ effects: vimConf.reconfigure(ext) })

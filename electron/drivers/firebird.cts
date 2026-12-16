@@ -90,6 +90,7 @@ class FirebirdDriver implements Driver {
   declare tx: Transaction | null
   declare txSql: Partial<TxSql>
   declare db: Database | null
+  declare onLost?: () => void
 
   constructor(config: DriverConfig) {
     this.config = config
@@ -132,8 +133,19 @@ class FirebirdDriver implements Driver {
     this.db = null
   }
 
-  // A statement on the open transaction, or in its own (auto-commit).
+  // node-firebird has no event for a dropped connection (and reattaches on its
+  // own, without the open transaction): tell from the failed statement.
   async run(sql: string, params: unknown[] = []): Promise<FbResult> {
+    try {
+      return await this.runStatement(sql, params)
+    } catch (e) {
+      if (/connection (to firebird server was lost|is closed)/i.test(e.message) || ['ECONNRESET', 'EPIPE', 'ETIMEDOUT'].includes(e.code)) this.onLost?.()
+      throw e
+    }
+  }
+
+  // A statement on the open transaction, or in its own (auto-commit).
+  async runStatement(sql: string, params: unknown[]): Promise<FbResult> {
     const text = sql.trim().replace(/[\s;]+$/, '')
     const cmd = commandOf(text)
     if (this.tx && (cmd === 'COMMIT' || (cmd === 'ROLLBACK' && !/\bto\b/i.test(text)))) {

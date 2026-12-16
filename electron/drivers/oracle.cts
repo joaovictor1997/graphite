@@ -37,6 +37,7 @@ interface OracleConnection {
   commit(): Promise<void>
   rollback(): Promise<void>
   close(): Promise<void>
+  isHealthy(): boolean
   callTimeout: number | undefined
   readonly oracleServerVersionString: string
 }
@@ -123,6 +124,7 @@ class OracleDriver implements Driver {
   declare inTx: boolean
   declare txSql: Partial<TxSql>
   declare conn: OracleConnection | null
+  declare onLost?: () => void
 
   constructor(config: DriverConfig) {
     this.config = config
@@ -182,6 +184,10 @@ class OracleDriver implements Driver {
       autoCommit: !this.inTx,
       fetchTypeHandler,
       ...opts,
+    }).catch((e) => {
+      // No event for a dropped connection: ask after a failure.
+      if (this.conn && !this.conn.isHealthy()) this.onLost?.()
+      throw e
     })
     // COMMIT / ROLLBACK typed by the user (or sent by the session) end the transaction.
     if ((cmd === 'COMMIT' || (cmd === 'ROLLBACK' && !/\bto\b/i.test(sql))) ) this.inTx = false

@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { ref, computed, onMounted, onBeforeUnmount } from 'vue'
 import type { PropType } from 'vue'
-import { store, closeConnection, closeTab, newQueryTab, provideSession, isFocused, setRowLimit, ROW_LIMITS } from '../lib/store'
+import { store, closeConnection, reconnect, sessionLabel, closeTab, newQueryTab, provideSession, isFocused, setRowLimit, ROW_LIMITS } from '../lib/store'
 import type { Session, Tab } from '../lib/store'
 import { t, i18n } from '../lib/i18n'
 import Icon from './Icon.vue'
@@ -122,6 +122,13 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey))
       </aside>
 
       <section class="content">
+        <div v-if="sess.tx.lost" class="lost" role="alert">
+          <Icon name="alert" :size="15" />
+          <span class="lost-text"><b>{{ t('A conexão {name} caiu.', { name: sessionLabel(sess) }) }}</b> {{ t('Suas abas e consultas continuam aqui.') }}</span>
+          <button class="btn primary sm" :disabled="sess.reconnecting" @click="reconnect(sess)">
+            <Icon name="refresh" :size="12" /> {{ sess.reconnecting ? t('Reconectando…') : t('Reconectar') }}
+          </button>
+        </div>
         <div class="tabs" @dblclick.self="newQueryTab(sess)">
           <div v-for="tab in sess.tabs" :key="tab.id" class="tab" :class="{ on: tab.id === sess.activeTabId }"
                :title="tab.title" @mousedown="onTabMouse($event, tab)" @click="sess.activeTabId = tab.id">
@@ -163,8 +170,9 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey))
       <span v-if="conn.database" class="sb-item shrink sb-db">
         <Icon name="database" :size="13" /> {{ conn.database }}<template v-if="conn.caps?.schemas === 'schema' && conn.schema && conn.schema !== conn.database"> · {{ conn.schema }}</template>
       </span>
-      <span class="sb-item" :class="{ strong: sess.tx.open }" :title="t('Modo de commit')">
-        <template v-if="sess.tx.open"><span class="tx-dot" /> {{ t('Transação aberta') }} · {{ t('{n} alteração|{n} alterações', { n: sess.tx.statements }) }}</template>
+      <span class="sb-item" :class="{ strong: sess.tx.open || sess.tx.lost }" :title="t('Modo de commit')">
+        <template v-if="sess.tx.lost">{{ t('Desconectado') }}</template>
+        <template v-else-if="sess.tx.open"><span class="tx-dot" /> {{ t('Transação aberta') }} · {{ t('{n} alteração|{n} alterações', { n: sess.tx.statements }) }}</template>
         <template v-else>{{ sess.tx.autoCommit ? t('Auto-commit') : t('Commit manual') }}</template>
       </span>
       <span class="grow" />
@@ -237,6 +245,16 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey))
   border-radius: 8px; background: var(--fg); color: var(--accent-fg);
   font: 700 9.5px/15px var(--font); text-align: center;
 }
+
+.lost {
+  display: flex; align-items: center; gap: 10px; flex: none;
+  min-height: 38px; padding: 5px 10px 5px 12px;
+  background: var(--surface-4); color: var(--fg-2);
+  border-bottom: 1px solid var(--line-3); border-left: 3px solid var(--fg);
+}
+.lost > .icon { flex: none; color: var(--fg); }
+.lost b { color: var(--fg); font-weight: 600; }
+.lost-text { flex: 1; min-width: 0; }
 
 .tabs {
   display: flex; align-items: stretch;

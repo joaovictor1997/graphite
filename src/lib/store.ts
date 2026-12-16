@@ -10,6 +10,7 @@ import { reactive, watch, effectScope, provide, inject } from 'vue'
 import type { EffectScope, InjectionKey } from 'vue'
 import type { JobInfo } from '../../shared/bridge.mts'
 import type { EngineCaps } from '../../shared/engines.mts'
+import { engineOf } from '../../shared/engines.mts'
 import { call, bridge } from './api'
 import { t } from './i18n'
 import { touched } from './workspaces'
@@ -51,6 +52,8 @@ export interface TxState {
   autoCommit: boolean
   open: boolean
   statements: number
+  /** The server dropped the connection: see reconnect(). */
+  lost: boolean
 }
 
 /** An open connection: what conn/open answered, plus the saved connection. */
@@ -167,6 +170,7 @@ export interface Session {
   tx: TxState
   txVersion: number
   txPrompt: TxPrompt | null
+  reconnecting: boolean
   quickSearch: boolean
   dialog: SessionDialog | null
   persist: boolean
@@ -279,6 +283,7 @@ function newSession(saved: SavedConnection | null | undefined, info: Omit<ConnOp
     tx,
     txVersion: 0, // bumped after commit / rollback so open views can reload
     txPrompt: null, // { title, message, resolve } -> TxDialog
+    reconnecting: false,
     quickSearch: false,
     dialog: null, // { type: 'backup' | 'restore' | 'export', ...props }
     persist: false, // its tabs are saved with the connection (one session per saved connection)
@@ -449,11 +454,63 @@ export async function openConnection(saved: SavedConnection | null | undefined, 
   return s
 }
 
+// The server dropped a connection (idle timeout, restart, network). The session
+// stays open, with its tabs, until the user reconnects or closes it.
+bridge.onLost(({ sId, tx, dropped }) => {
+  const s = sessionBySId(sId)
+  if (!s) return
+  s.tx = tx
+  // Nothing left to choose: an open Commit / Rollback dialog goes away.
+  s.txPrompt?.resolve(null)
+  const name = sessionLabel(s)
+  if (dropped.open && dropped.committing) toast(t('A conexão {name} caiu durante o commit. Confira no banco se as alterações foram gravadas.', { name }), 'error', 15000)
+  else if (dropped.open && dropped.statements) toast(t('A conexão {name} caiu e o banco desfez a transação aberta ({n} alteração sem commit).|A conexão {name} caiu e o banco desfez a transação aberta ({n} alterações sem commit).', { name, n: dropped.statements }), 'error', 15000)
+})
+
+// Files are opened, not connected to.
+export const canReconnect = (s: Session) => engineOf(s.connection.engine)?.fields !== 'file'
+
+// Open the session's connection again: same tabs, database / schema and commit
+// mode. Also the way out of a connection that stopped answering.
+export async function reconnect(s: Session) {
+  if (s.reconnecting) return false
+  if (s.tx.open && !confirm(`${txLabel(s)} ${t('Reconectar desfaz a transação. Continuar?')}`)) return false
+  s.reconnecting = true
+  const name = sessionLabel(s)
+  try {
+    const { tx, ...info } = await call<ConnOpenResult>('conn/reconnect', { sId: s.key, schema: s.connection.schema ?? null })
+    Object.assign(s.connection, info)
+    s.tx = tx
+    s.txVersion++ // open table tabs reload
+    toast(t('Reconectado: {name}', { name }), 'success')
+    refreshEntities(s).catch(() => {})
+    return true
+  } catch (e) {
+    toast(t('Não foi possível reconectar {name}: {error}', { name, error: e.message }), 'error', 8000)
+    return false
+  } finally {
+    s.reconnecting = false
+  }
+}
+
 // Close a session (asks about an open transaction first). Resolves false
 // when the user cancels.
 export async function closeConnection(s: Session | null = store.session) {
   if (!s) return false
-  if (s.tx.open && !(await settleTx(s, t('Desconectar com uma transação aberta?')))) return false
+  // A transaction on a connection that died has nothing left to ask about.
+  if (s.tx.open) s.tx = await call('conn/check', { sId: s.key }).catch(() => s.tx)
+  if (s.tx.open) {
+    const choice = await askTx(s, t('Desconectar com uma transação aberta?'))
+    // Disconnecting is a rollback already: only a commit has to work first.
+    if (!choice && !s.tx.lost) return false
+    if (choice === 'commit') {
+      try {
+        await commit(s)
+      } catch {
+        return false
+      }
+    }
+  }
   flushTabs(s)
   await call('conn/close', { sId: s.key }).catch(() => {})
   dropSession(s)
@@ -490,26 +547,31 @@ function txLabel(s: Session) {
     : t('Há uma transação aberta, sem alterações.')
 }
 
-// Ask the user to commit or roll back the session's open transaction.
-// Resolves false when they cancel.
-export function settleTx(s: Session, title: string) {
+// Ask what to do with the session's open transaction; null when they cancel.
+function askTx(s: Session, title: string) {
   showSession(s.key)
-  return new Promise<boolean>((resolve) => {
+  return new Promise<TxChoice>((resolve) => {
     s.txPrompt = {
       title,
       message: txLabel(s),
-      resolve: async (choice) => {
+      resolve: (choice) => {
         s.txPrompt = null
-        if (!choice) return resolve(false)
-        try {
-          await (choice === 'commit' ? commit(s) : rollback(s))
-          resolve(true)
-        } catch {
-          resolve(false)
-        }
+        resolve(choice)
       },
     }
   })
+}
+
+// Ask, then commit or roll back. Resolves false when the user cancels or it fails.
+export async function settleTx(s: Session, title: string) {
+  const choice = await askTx(s, title)
+  if (!choice) return false
+  try {
+    await (choice === 'commit' ? commit(s) : rollback(s))
+    return true
+  } catch {
+    return false
+  }
 }
 
 export async function setAutoCommit(s: Session, on: boolean) {

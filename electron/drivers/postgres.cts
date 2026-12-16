@@ -27,6 +27,7 @@ class PostgresDriver implements Driver {
   declare dialect: string
   declare engine?: string
   declare client: Client | null
+  declare onLost?: () => void
 
   constructor(config: DriverConfig) {
     this.config = config
@@ -59,6 +60,7 @@ class PostgresDriver implements Driver {
       application_name: 'Graphite',
     })
     this.client.on('error', (e) => console.error('[pg]', e.message))
+    this.client.on('end', () => this.onLost?.())
     await this.client.connect()
   }
 

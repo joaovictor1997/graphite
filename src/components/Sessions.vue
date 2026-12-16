@@ -3,7 +3,7 @@
 // two of them on screen (side by side). Every session keeps its Workspace
 // mounted while hidden, so switching back keeps editors and results.
 import { ref, computed, onMounted, onBeforeUnmount } from 'vue'
-import { store, showSession, focusPane, toggleSplit, closeConnection, newConnectionPicker } from '../lib/store'
+import { store, showSession, focusPane, toggleSplit, closeConnection, reconnect, canReconnect, newConnectionPicker } from '../lib/store'
 import type { Session } from '../lib/store'
 import { t } from '../lib/i18n'
 import { shortcut } from '../lib/keys'
@@ -92,6 +92,7 @@ function tabMenu(e: MouseEvent, s: Session) {
       !(split.value && p >= 0) && { label: split.value ? t('Mostrar no outro painel') : t('Abrir lado a lado'), icon: 'layout', run: () => showSession(s.key, other) },
       split.value && p >= 0 && { label: t('Ocupar a janela toda'), icon: 'fit', run: () => { store.panes = [s.key]; store.focus = 0 } },
       { sep: true },
+      canReconnect(s) && { label: t('Reconectar'), icon: 'refresh', disabled: s.reconnecting, run: () => reconnect(s) },
       { label: t('Fechar conexão'), icon: 'power', danger: true, run: () => closeConnection(s) },
     ],
   }
@@ -116,12 +117,13 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey))
     <div class="conns" role="tablist" :aria-label="t('Conexões abertas')">
       <div v-for="s in store.sessions" :key="s.key" class="conn" role="tab"
            :class="{ shown: paneOf(s) >= 0, on: paneOf(s) === store.focus, right: split && paneOf(s) === 1 }"
-           :aria-selected="paneOf(s) === store.focus" :title="detail(s)"
+           :aria-selected="paneOf(s) === store.focus" :title="s.tx.lost ? t('Conexão caiu') : detail(s)"
            @mousedown="onTab($event, s)" @contextmenu.prevent="tabMenu($event, s)">
         <Icon :name="engineOf(s.connection.engine)?.fields === 'file' ? 'file' : 'server'" :size="13" />
         <span class="conn-name">{{ label(s) }}<span v-if="copyNo(s)" class="copy"> ({{ copyNo(s) }})</span></span>
         <span v-if="split && paneOf(s) >= 0" class="side" :title="paneOf(s) === 0 ? t('Painel da esquerda') : t('Painel da direita')">{{ paneOf(s) === 0 ? 'L' : 'R' }}</span>
         <span v-if="s.tx.open" class="tx" :title="t('Transação aberta')" />
+        <button v-if="s.tx.lost" class="conn-re" :class="{ busy: s.reconnecting }" :disabled="s.reconnecting" :title="s.reconnecting ? t('Reconectando…') : t('Reconectar')" @mousedown.stop @click.stop="reconnect(s)"><Icon name="refresh" :size="12" /></button>
         <button class="conn-x" :title="t('Fechar conexão')" @mousedown.stop @click.stop="closeConnection(s)"><Icon name="close" :size="11" /></button>
       </div>
       <button class="conn-new" :title="t('Abrir outra conexão')" @click="newConnectionPicker()"><Icon name="plus" :size="14" /></button>
@@ -188,6 +190,14 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey))
   background: transparent; color: var(--fg-4); cursor: pointer; opacity: 0;
 }
 .conn:hover .conn-x, .conn.on .conn-x { opacity: 1; }
+.conn-re {
+  display: grid; place-items: center; flex: none;
+  width: 18px; height: 18px; border: 0; border-radius: 4px;
+  background: var(--sel-2); color: var(--fg); cursor: pointer;
+}
+.conn-re:hover { background: var(--sel-3); }
+.conn-re.busy { animation: conn-spin 0.9s linear infinite; }
+@keyframes conn-spin { to { transform: rotate(360deg); } }
 .conn-x:hover { background: var(--sel-2); color: var(--fg); }
 .conn-new, .split-btn {
   display: flex; align-items: center; justify-content: center; gap: 6px; flex: none;

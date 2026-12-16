@@ -78,6 +78,7 @@ class MssqlDriver implements Driver {
   declare timeoutMs: number | undefined
   declare txSql: Partial<TxSql>
   declare conn: Connection | null
+  declare onLost?: () => void
 
   constructor(config: DriverConfig) {
     this.config = config
@@ -130,6 +131,7 @@ class MssqlDriver implements Driver {
     return new Promise((resolve, reject) => {
       this.conn!.once('connect', (err) => (err ? reject(err) : resolve()))
       this.conn!.on('error', () => {}) // reported through the pending request
+      this.conn!.on('end', () => this.onLost?.())
       this.conn!.connect()
     })
   }

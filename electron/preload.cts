@@ -2,7 +2,7 @@
 // `call(name, args)` is an RPC over the MessagePort handed out by main; the
 // other methods are whitelisted ipcRenderer.invoke channels.
 import { contextBridge, ipcRenderer } from 'electron'
-import type { GraphiteBridge, JobInfo, LocaleInfo } from '../shared/bridge.mts'
+import type { GraphiteBridge, JobInfo, LocaleInfo, LostInfo } from '../shared/bridge.mts'
 
 // The renderer's MessagePort (a DOM one; this build has no DOM lib): the part used here.
 interface RendererPort {
@@ -15,11 +15,12 @@ interface Request {
   name: string
   args: Record<string, any>
 }
-// An RPC answer from the utility process, or a job update it pushes.
+// An RPC answer from the utility process, or what it pushes: a job update, a dropped connection.
 interface Reply {
   id?: number
   event?: string
   job?: JobInfo
+  lost?: LostInfo
   result?: any
   error?: { message: string; code?: string }
 }
@@ -34,6 +35,7 @@ const pending = new Map<number, Pending>()
 const queue: Request[] = []
 const listeners = new Set<(event: string) => void>()
 const jobListeners = new Set<(job: JobInfo) => void>()
+const lostListeners = new Set<(info: LostInfo) => void>()
 const localeListeners = new Set<(info: LocaleInfo) => void>()
 // The sandboxed preload can't load shared/i18n.mjs; its one message lives here.
 let locale: string = 'en'
@@ -48,6 +50,10 @@ function attach(p: RendererPort) {
   port.onmessage = ({ data }) => {
     if (data.event === 'job') {
       for (const fn of jobListeners) fn(data.job!)
+      return
+    }
+    if (data.event === 'lost') {
+      for (const fn of lostListeners) fn(data.lost!)
       return
     }
     const entry = pending.get(data.id!)
@@ -88,6 +94,10 @@ contextBridge.exposeInMainWorld('graphite', {
   onJob(fn) {
     jobListeners.add(fn)
     return () => jobListeners.delete(fn)
+  },
+  onLost(fn) {
+    lostListeners.add(fn)
+    return () => lostListeners.delete(fn)
   },
   openFile: (opts) => ipcRenderer.invoke('dialog:openFile', opts),
   choosePath: (opts) => ipcRenderer.invoke('dialog:choosePath', opts),
