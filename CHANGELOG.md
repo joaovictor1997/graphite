@@ -5,6 +5,10 @@ All notable changes to Graphite are listed here. Versions before 0.5.0 predate t
 
 ## [Unreleased]
 
+### Fixed
+- **Results now scroll sideways with the keyboard.** Moving across columns with the arrow keys, Tab, Home or End left
+  the view where it was, so the selected cell went off screen.
+
 ## [0.21.0] - 2026-12-16
 
 ### Added
