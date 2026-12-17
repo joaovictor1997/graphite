@@ -8,6 +8,12 @@ All notable changes to Graphite are listed here. Versions before 0.5.0 predate t
 ### Fixed
 - **Results now scroll sideways with the keyboard.** Moving across columns with the arrow keys, Tab, Home or End left
   the view where it was, so the selected cell went off screen.
+- **Firebird: a session ended by the server, or a server restart, wasn't recognised as a dropped connection**, so the
+  app kept showing the lost transaction as open and Commit failed. A dropped connection is now also noticed when
+  opening a transaction.
+- **Oracle: AI agents didn't recover from a dropped connection** until restart. A connection found dropped while reading
+  the table list or switching schema is now marked as disconnected too.
+- **Firebird: the users list in the administration tab failed** with a syntax error (`ADMIN` is a reserved word).
 
 ## [0.21.0] - 2026-12-16
 

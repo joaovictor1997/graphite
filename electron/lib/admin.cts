@@ -213,7 +213,7 @@ async function users(d: Driver): Promise<Grid & { key: string }> {
     case 'clickhouse':
       return { ...grid(await d.execute(`select name, storage, auth_type, host_ip, default_roles_list from system.users order by name`)), key: 'name' }
     case 'firebird':
-      return { ...grid(await d.execute(`select trim(sec$user_name) as name, sec$active as active, sec$admin as admin, trim(sec$plugin) as plugin from sec$users order by 1`)), key: 'NAME' }
+      return { ...grid(await d.execute(`select trim(sec$user_name) as name, sec$active as active, sec$admin as "ADMIN", trim(sec$plugin) as plugin from sec$users order by 1`)), key: 'NAME' }
   }
   throw new Error(t('Não disponível neste banco'))
 }

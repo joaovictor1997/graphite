@@ -177,6 +177,12 @@ class OracleDriver implements Driver {
     return PLSQL.test(s) ? s.replace(/\/\s*$/, '').trim() : s.replace(/[\s;]+$/, '')
   }
 
+  // No event for a dropped connection: ask after a failure.
+  failed(e: unknown): never {
+    if (this.conn && !this.conn.isHealthy()) this.onLost?.()
+    throw e
+  }
+
   async run(sql: string, params: OracleBinds = [], opts: Record<string, unknown> = {}): Promise<OracleResult> {
     const cmd = commandOf(sql)
     const r = await this.conn!.execute(this.clean(sql), params, {
@@ -184,11 +190,7 @@ class OracleDriver implements Driver {
       autoCommit: !this.inTx,
       fetchTypeHandler,
       ...opts,
-    }).catch((e) => {
-      // No event for a dropped connection: ask after a failure.
-      if (this.conn && !this.conn.isHealthy()) this.onLost?.()
-      throw e
-    })
+    }).catch((e) => this.failed(e))
     // COMMIT / ROLLBACK typed by the user (or sent by the session) end the transaction.
     if ((cmd === 'COMMIT' || (cmd === 'ROLLBACK' && !/\bto\b/i.test(sql))) ) this.inTx = false
     return r
@@ -196,7 +198,7 @@ class OracleDriver implements Driver {
 
   // Rows as objects with upper-case keys; T: the row shape the caller expects.
   async query<T = Record<string, any>>(sql: string, params: OracleBinds = []): Promise<T[]> {
-    const r = await this.conn!.execute<T>(this.clean(sql), params, { outFormat: oracledb.OUT_FORMAT_OBJECT, fetchTypeHandler })
+    const r = await this.conn!.execute<T>(this.clean(sql), params, { outFormat: oracledb.OUT_FORMAT_OBJECT, fetchTypeHandler }).catch((e) => this.failed(e))
     return r.rows || []
   }
 
@@ -217,7 +219,7 @@ class OracleDriver implements Driver {
     const fields = r.metaData!.map((m) => m.name)
     try {
       for (let first = true; ; first = false) {
-        const rows = await r.resultSet!.getRows(batch)
+        const rows = await r.resultSet!.getRows(batch).catch((e) => this.failed(e))
         if (rows.length || first) yield { fields, rows: raw ? rows : normaliseRows(rows, fields) }
         if (rows.length < batch) break
       }
@@ -247,7 +249,7 @@ class OracleDriver implements Driver {
     this.inTx = true
     try {
       const out = await fn()
-      if (!outer) await this.conn!.commit()
+      if (!outer) await this.conn!.commit().catch((e) => this.failed(e))
       return out
     } catch (e) {
       if (!outer) await this.conn!.rollback().catch(() => {})
@@ -263,7 +265,7 @@ class OracleDriver implements Driver {
     this.inTx = true
     this.conn!.callTimeout = timeoutMs
     try {
-      await this.conn!.execute('set transaction read only')
+      await this.conn!.execute('set transaction read only').catch((e) => this.failed(e))
       return await fn()
     } finally {
       this.conn!.callTimeout = 0
@@ -275,7 +277,7 @@ class OracleDriver implements Driver {
   async beginSnapshot(): Promise<void> {
     // A read-only transaction sees one consistent snapshot.
     this.inTx = true
-    await this.conn!.execute('set transaction read only')
+    await this.conn!.execute('set transaction read only').catch((e) => this.failed(e))
   }
 
   async version(): Promise<string> {
@@ -303,7 +305,7 @@ class OracleDriver implements Driver {
   }
 
   async useSchema(name: string): Promise<void> {
-    await this.conn!.execute(`alter session set current_schema = ${this.quote(name)}`)
+    await this.conn!.execute(`alter session set current_schema = ${this.quote(name)}`).catch((e) => this.failed(e))
   }
 
   async listTables(schema?: string | null): Promise<TableInfo[]> {
