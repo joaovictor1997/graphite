@@ -84,6 +84,13 @@ function typeName(f: FbFieldType): string {
   } as Record<number, string>)[f.FIELD_TYPE] || `TYPE ${f.FIELD_TYPE}`
 }
 
+// Error codes of a connection that is gone: the database or the session was shut
+// down, or the network failed.
+const LOST_CODES = new Set([335544528, 335544721, 335544726, 335544727, 335544741, 335544856])
+const BAD_TX_HANDLE = 335544332
+const isLost = (e: { message: string, code?: string, gdscode?: number }): boolean =>
+  LOST_CODES.has(e.gdscode!) || /connection (to firebird server was lost|is closed)/i.test(e.message) || ['ECONNRESET', 'EPIPE', 'ETIMEDOUT'].includes(e.code!)
+
 class FirebirdDriver implements Driver {
   declare config: DriverConfig
   declare dialect: string
@@ -134,14 +141,25 @@ class FirebirdDriver implements Driver {
   }
 
   // node-firebird has no event for a dropped connection (and reattaches on its
-  // own, without the open transaction): tell from the failed statement.
-  async run(sql: string, params: unknown[] = []): Promise<FbResult> {
+  // own, without the open transaction): tell from the error.
+  async watched<T>(work: Promise<T>): Promise<T> {
     try {
-      return await this.runStatement(sql, params)
+      return await work
     } catch (e) {
-      if (/connection (to firebird server was lost|is closed)/i.test(e.message) || ['ECONNRESET', 'EPIPE', 'ETIMEDOUT'].includes(e.code)) this.onLost?.()
+      // With a transaction open, a bad handle means the client has reattached
+      // and the transaction went with the old connection. Without one it is
+      // just a COMMIT with nothing to commit.
+      if (isLost(e) || (this.tx && e.gdscode === BAD_TX_HANDLE)) this.onLost?.()
       throw e
     }
+  }
+
+  run(sql: string, params: unknown[] = []): Promise<FbResult> {
+    return this.watched(this.runStatement(sql, params))
+  }
+
+  start(isolation: number[]): Promise<Transaction> {
+    return this.watched(this.db!.transactionAsync(isolation))
   }
 
   // A statement on the open transaction, or in its own (auto-commit).
@@ -155,7 +173,7 @@ class FirebirdDriver implements Driver {
     }
     // executeAsync answers array rows: QueryResult<unknown[]> narrowed to FbResult.
     if (this.tx) return this.tx.executeAsync<unknown[]>(text, params, { withMeta: true }) as Promise<FbResult>
-    const tx = await this.db!.transactionAsync(Firebird.ISOLATION_READ_COMMITTED)
+    const tx = await this.start(Firebird.ISOLATION_READ_COMMITTED)
     try {
       const r = await tx.executeAsync<unknown[]>(text, params, { withMeta: true }) as FbResult
       await cb((d) => tx.commit(d))
@@ -188,7 +206,7 @@ class FirebirdDriver implements Driver {
   // Rows with backpressure through node-firebird's queryStream.
   async *stream(sql: string, { batch = 1000, raw }: StreamOptions = {}): AsyncGenerator<RowsResult> {
     const own = !this.tx
-    const tx = this.tx || (await this.db!.transactionAsync(Firebird.ISOLATION_READ_COMMITTED))
+    const tx = this.tx || (await this.start(Firebird.ISOLATION_READ_COMMITTED))
     const st = tx.queryStream(sql.trim().replace(/[\s;]+$/, ''), [], { asObject: true })
     let fields: string[] | null = null
     let rows: unknown[][] = []
@@ -214,15 +232,15 @@ class FirebirdDriver implements Driver {
   }
 
   async beginTx(): Promise<void> {
-    if (!this.tx) this.tx = await this.db!.transactionAsync(Firebird.ISOLATION_READ_COMMITTED)
+    if (!this.tx) this.tx = await this.start(Firebird.ISOLATION_READ_COMMITTED)
   }
 
   async transaction<T>(fn: () => Promise<T>): Promise<T> {
     if (this.tx) return fn()
-    this.tx = await this.db!.transactionAsync(Firebird.ISOLATION_READ_COMMITTED)
+    this.tx = await this.start(Firebird.ISOLATION_READ_COMMITTED)
     try {
       const out = await fn()
-      await cb((d) => this.tx!.commit(d))
+      await this.watched(cb((d) => this.tx!.commit(d)))
       return out
     } catch (e) {
       await cb((d) => this.tx!.rollback(d)).catch(() => {})
@@ -235,7 +253,7 @@ class FirebirdDriver implements Driver {
   // AI reads: a READ ONLY transaction (enforced by Firebird), always rolled back.
   async readOnly<T>(fn: () => Promise<T>): Promise<T> {
     if (this.tx) throw new Error('read-only guard inside an open transaction')
-    this.tx = await this.db!.transactionAsync(Firebird.ISOLATION_READ_COMMITTED_READ_ONLY)
+    this.tx = await this.start(Firebird.ISOLATION_READ_COMMITTED_READ_ONLY)
     try {
       return await fn()
     } finally {
@@ -245,7 +263,7 @@ class FirebirdDriver implements Driver {
   }
 
   async beginSnapshot(): Promise<void> {
-    this.tx = await this.db!.transactionAsync(Firebird.ISOLATION_REPEATABLE_READ)
+    this.tx = await this.start(Firebird.ISOLATION_REPEATABLE_READ)
   }
 
   // Scaled numerics are decoded into doubles; where Graphite writes the query
