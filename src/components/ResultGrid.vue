@@ -148,6 +148,13 @@ function ensureVisible() {
   const headerH = RH
   if (top < el.scrollTop) el.scrollTop = top
   else if (top + RH > el.scrollTop + el.clientHeight - headerH) el.scrollTop = top + RH * 2 - el.clientHeight
+  if (sel.row || sel.c < 0) return // whole rows: nothing to follow sideways
+  // The sticky row-number column covers the first numW px of the viewport.
+  const left = widths.value.slice(0, sel.c).reduce((x, w) => x + w, 0)
+  const right = left + widths.value[sel.c]
+  const viewW = el.clientWidth - numW.value
+  if (left < el.scrollLeft) el.scrollLeft = left
+  else if (right > el.scrollLeft + viewW) el.scrollLeft = Math.min(left, right - viewW)
 }
 
 function cellEditable(r: number, c: number) {
