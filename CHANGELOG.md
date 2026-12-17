@@ -5,6 +5,8 @@ All notable changes to Graphite are listed here. Versions before 0.5.0 predate t
 
 ## [Unreleased]
 
+## [0.21.1] - 2026-12-16
+
 ### Fixed
 - **Results now scroll sideways with the keyboard.** Moving across columns with the arrow keys, Tab, Home or End left
   the view where it was, so the selected cell went off screen.
@@ -392,7 +394,8 @@ First packaged release for Linux (AppImage and `.deb`): saved connections for SQ
 SQL editor with autocomplete, editable grid, manual transactions, schema/database picker, ER diagram, backup and
 restore, data export, history and saved queries.
 
-[Unreleased]: https://github.com/julioczn/graphite/compare/v0.21.0...HEAD
+[Unreleased]: https://github.com/julioczn/graphite/compare/v0.21.1...HEAD
+[0.21.1]: https://github.com/julioczn/graphite/compare/v0.21.0...v0.21.1
 [0.21.0]: https://github.com/julioczn/graphite/compare/v0.20.0...v0.21.0
 [0.20.0]: https://github.com/julioczn/graphite/compare/v0.19.1...v0.20.0
 [0.19.1]: https://github.com/julioczn/graphite/compare/v0.19.0...v0.19.1
